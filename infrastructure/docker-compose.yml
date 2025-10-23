@@ -1,0 +1,215 @@
+# AI Meeting Summarizer Platform - Docker Compose Configuration
+# Orchestrates all microservices with proper health checks and resource management
+
+services:
+  mongodb:
+    image: mongo:7.0
+    container_name: ai-meeting-mongodb
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: admin
+      MONGO_INITDB_ROOT_PASSWORD: password
+    volumes:
+      - mongodb_data:/data/db
+    networks:
+      - ai-meeting-network
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 1G
+
+  redis:
+    image: redis:7-alpine
+    container_name: ai-meeting-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    networks:
+      - ai-meeting-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.11.0
+    container_name: ai-meeting-elasticsearch
+    restart: unless-stopped
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
+    ports:
+      - "9200:9200"
+    volumes:
+      - elasticsearch_data:/usr/share/elasticsearch/data
+    networks:
+      - ai-meeting-network
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:9200/_cluster/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 2G
+
+  api-gateway:
+    build:
+      context: ../backend/api-gateway
+      dockerfile: Dockerfile
+    container_name: ai-meeting-api-gateway
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - NODE_ENV=development
+      - JWT_SECRET=your-secret-key
+      - USER_SERVICE_URL=http://user-service:8081
+      - TRANSCRIPTION_SERVICE_URL=http://transcription-service:8082
+      - AI_SERVICE_URL=http://ai-summarization-service:8083
+      - REDIS_URL=redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+      user-service:
+        condition: service_healthy
+    networks:
+      - ai-meeting-network
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 512M
+
+  user-service:
+    build:
+      context: ../backend/user-service
+      dockerfile: Dockerfile
+    container_name: ai-meeting-user-service
+    restart: unless-stopped
+    ports:
+      - "8081:8081"
+    environment:
+      - MONGODB_URI=mongodb://admin:password@mongodb:27017/ai_meeting_summarizer?authSource=admin
+      - JWT_SECRET=your-secret-key
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    networks:
+      - ai-meeting-network
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8081/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 512M
+
+  transcription-service:
+    build:
+      context: ../backend/transcription-service
+      dockerfile: Dockerfile
+    container_name: ai-meeting-transcription-service
+    restart: unless-stopped
+    ports:
+      - "8082:8082"
+    environment:
+      - MONGODB_URI=mongodb://admin:password@mongodb:27017/ai_meeting_summarizer?authSource=admin
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    networks:
+      - ai-meeting-network
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8082/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 2G
+
+  ai-summarization-service:
+    build:
+      context: ../backend/ai-summarization-service
+      dockerfile: Dockerfile
+    container_name: ai-meeting-ai-service
+    restart: unless-stopped
+    ports:
+      - "8083:8083"
+    environment:
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+    networks:
+      - ai-meeting-network
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8083/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 1G
+
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+    container_name: ai-meeting-frontend
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - VITE_API_URL=http://localhost:8080/api
+      - VITE_WS_URL=http://localhost:8080
+    depends_on:
+      api-gateway:
+        condition: service_healthy
+    networks:
+      - ai-meeting-network
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3000"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 256M
+
+volumes:
+  mongodb_data:
+  elasticsearch_data:
+
+networks:
+  ai-meeting-network:
+    driver: bridge
